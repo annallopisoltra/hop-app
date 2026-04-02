@@ -1,0 +1,1159 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hop ‚Äî Compara VTC al mejor precio</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" />
+  <!-- Leaflet (mapa real OpenStreetMap) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: "#FF2D55",
+            "bg-light": "#F5F5F7",
+            "text-main": "#1C1C1E",
+            "text-muted": "#8E8E93",
+          },
+          fontFamily: {
+            display: ["Inter", "system-ui", "sans-serif"],
+          },
+          boxShadow: {
+            soft: "0 8px 32px rgba(28,28,30,0.06)",
+            float: "0 16px 48px rgba(28,28,30,0.12)",
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    .material-symbols-outlined { font-variation-settings: 'FILL' 0; }
+    .material-symbols-outlined.filled { font-variation-settings: 'FILL' 1; }
+    .scrollbar-hide::-webkit-scrollbar { display: none; }
+    .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(24px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes progressBar {
+      0% { width: 0%; }
+      100% { width: 100%; }
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.8); opacity: 1; }
+      100% { transform: scale(2); opacity: 0; }
+    }
+    @keyframes slideUp {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    .animate-fadeInUp { animation: fadeInUp 0.5s ease-out forwards; }
+    .animate-progress { animation: progressBar 2.5s ease-in-out forwards; }
+    .animate-pulseRing { animation: pulseRing 1.5s ease-out infinite; }
+    .animate-slideUp { animation: slideUp 0.4s ease-out forwards; }
+    .pb-safe { padding-bottom: env(safe-area-inset-bottom, 16px); }
+    /* Leaflet overrides */
+    .leaflet-container { background: #F5F5F7; }
+    .leaflet-control-zoom, .leaflet-control-attribution { display: none !important; }
+    .hop-origin-marker {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: #FF2D55; border: 3px solid white;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.2), 0 0 0 8px rgba(255,45,85,0.15);
+    }
+    .hop-dest-marker {
+      font-size: 32px; color: #1C1C1E; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.3));
+      line-height: 1; margin-top: -16px; margin-left: -12px;
+    }
+  </style>
+</head>
+<body class="bg-bg-light font-display antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel" data-type="module">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    /* ============================================================
+       CONFIG ‚Äî Claves API (pon tu Server Token de Uber aqu√≠)
+       Para obtenerlo: https://developer.uber.com/dashboard
+    ============================================================ */
+    const CONFIG = {
+      // Pon aqu√≠ la URL de tu servidor Render cuando lo despliegues:
+      // Ejemplo: "https://hop-scraper.onrender.com"
+      SCRAPER_URL: "https://hop-scraper-vtc.onrender.com",
+    };
+
+    /* ============================================================
+       DATA ‚Äî Proveedores VTC base (precios se calculan din√°micamente)
+    ============================================================ */
+    const PROVIDERS_BASE = [
+      {
+        id: "uber",
+        name: "Uber",
+        service: "UberX",
+        pax: "1-4",
+        bgColor: "bg-gray-100",
+        borderColor: "border-gray-100",
+        logo: "https://upload.wikimedia.org/wikipedia/commons/c/cc/Uber_logo_2018.png",
+        // Tarifas Espa√±a 2024 (estimaci√≥n)
+        baseFare: 1.15,
+        perKm: 0.94,
+        perMin: 0.13,
+        minFare: 4.00,
+        surgeMultiplier: 1.0,
+      },
+      {
+        id: "bolt",
+        name: "Bolt",
+        service: "Bolt",
+        pax: "1-4",
+        bgColor: "bg-green-50",
+        borderColor: "border-green-100",
+        logo: "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bd/Bolt_logo.svg/512px-Bolt_logo.svg.png",
+        baseFare: 0.99,
+        perKm: 0.84,
+        perMin: 0.12,
+        minFare: 3.50,
+        surgeMultiplier: 1.0,
+      },
+      {
+        id: "cabify",
+        name: "Cabify",
+        service: "Cabify Lite",
+        pax: "1-4",
+        bgColor: "bg-purple-50",
+        borderColor: "border-purple-100",
+        logo: "https://upload.wikimedia.org/wikipedia/commons/thumb/0/05/Cabify_logo.svg/512px-Cabify_logo.svg.png",
+        baseFare: 1.35,
+        perKm: 1.05,
+        perMin: 0.15,
+        minFare: 5.00,
+        surgeMultiplier: 1.0,
+      },
+    ];
+
+    /* ============================================================
+       DESTINOS FRECUENTES ‚Äî Atajos del bottom sheet
+    ============================================================ */
+    const FREQUENT_DESTINATIONS = [
+      { name: "Casa", address: "Avenida Principal 123", icon: "home", lat: 40.4530, lng: -3.6883 },
+      { name: "Trabajo", address: "Torre Central 4B", icon: "work", lat: 40.4468, lng: -3.6932 },
+    ];
+
+    /* ============================================================
+       GEOCODING ‚Äî B√∫squeda de direcciones reales (Nominatim/OSM)
+       Cubre toda Espa√±a (y el mundo)
+    ============================================================ */
+    let searchAbortController = null;
+
+    async function searchAddresses(query) {
+      if (query.length < 2) return [];
+
+      // Cancelar b√∫squeda anterior si existe
+      if (searchAbortController) searchAbortController.abort();
+      searchAbortController = new AbortController();
+
+      try {
+        // Usamos viewbox centrado en Espa√±a + bounded=0 para priorizar Espa√±a sin excluir
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?`
+          + `q=${encodeURIComponent(query)}`
+          + `&countrycodes=es`
+          + `&format=json`
+          + `&addressdetails=1`
+          + `&dedupe=1`
+          + `&limit=8`
+          + `&viewbox=-9.39,43.79,4.32,36.00`
+          + `&bounded=0`,
+          {
+            headers: { "Accept-Language": "es" },
+            signal: searchAbortController.signal,
+          }
+        );
+        const data = await res.json();
+
+        // Deduplicar por nombre similar y cercan√≠a
+        const seen = new Set();
+        return data.filter((item) => {
+          const key = item.display_name.split(",")[0].trim().toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }).map((item) => {
+          const a = item.address || {};
+          // Construir direcci√≥n corta m√°s inteligente
+          const parts = [];
+          const road = [a.road, a.house_number].filter(Boolean).join(" ");
+          if (road) parts.push(road);
+          const locality = a.city || a.town || a.village || a.municipality || a.county || "";
+          if (locality) parts.push(locality);
+          const province = a.state || a.province || "";
+          if (province && province !== locality) parts.push(province);
+          const shortAddr = parts.length > 0
+            ? parts.join(", ")
+            : item.display_name.split(",").slice(0, 3).join(",").trim();
+
+          // Nombre m√°s limpio
+          const rawName = item.display_name.split(",")[0].trim();
+          const name = rawName.length > 40 ? rawName.substring(0, 37) + "..." : rawName;
+
+          // Elegir icono seg√∫n tipo
+          let icon = "location_on";
+          const type = (item.type || "").toLowerCase();
+          const cls = (item.class || "").toLowerCase();
+          const displayName = item.display_name.toLowerCase();
+          if (cls === "aeroway" || type === "aerodrome" || displayName.includes("aeropuerto")) icon = "flight";
+          else if (cls === "railway" || type === "station" || displayName.includes("estaci√≥n")) icon = "train";
+          else if (type === "hospital" || displayName.includes("hospital")) icon = "local_hospital";
+          else if (cls === "shop" || type === "mall" || displayName.includes("centro comercial")) icon = "shopping_bag";
+          else if (type === "park" || displayName.includes("parque")) icon = "park";
+          else if (type === "stadium" || displayName.includes("estadio")) icon = "stadium";
+          else if (type === "hotel" || type === "hostel") icon = "hotel";
+          else if (type === "restaurant" || type === "cafe") icon = "restaurant";
+          else if (type === "university" || displayName.includes("universidad")) icon = "school";
+          else if (type === "museum" || displayName.includes("museo")) icon = "museum";
+          else if (cls === "building" || cls === "place") icon = "apartment";
+          else if (cls === "highway" || type === "residential" || type === "street") icon = "signpost";
+
+          return { name, address: shortAddr, icon, lat: parseFloat(item.lat), lng: parseFloat(item.lon) };
+        });
+      } catch (e) {
+        if (e.name === "AbortError") return null;
+        return [];
+      }
+    }
+
+    /* ============================================================
+       ROUTING ‚Äî Distancia y duraci√≥n real (OSRM, gratuito)
+    ============================================================ */
+    async function getRouteInfo(origin, destination) {
+      try {
+        const res = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/`
+          + `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`
+          + `?overview=full&geometries=geojson`
+        );
+        const data = await res.json();
+        if (data.routes && data.routes.length > 0) {
+          return {
+            distanceKm: data.routes[0].distance / 1000,
+            durationMin: Math.ceil(data.routes[0].duration / 60),
+            geometry: data.routes[0].geometry, // GeoJSON LineString de la ruta
+          };
+        }
+      } catch (e) { /* fallback a estimaci√≥n */ }
+      // Fallback: distancia en l√≠nea recta * 1.4
+      const R = 6371;
+      const dLat = (destination.lat - origin.lat) * Math.PI / 180;
+      const dLon = (destination.lng - origin.lng) * Math.PI / 180;
+      const a = Math.sin(dLat/2)**2 + Math.cos(origin.lat*Math.PI/180) * Math.cos(destination.lat*Math.PI/180) * Math.sin(dLon/2)**2;
+      const straightKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+      return { distanceKm: straightKm * 1.4, durationMin: Math.ceil(straightKm * 1.4 / 0.5), geometry: null };
+    }
+
+    /* ============================================================
+       PRICING ‚Äî Motor de precios inteligente
+       Usa distancia real (OSRM) + tarifas calibradas + surge din√°mico
+    ============================================================ */
+
+    // Booking fees por proveedor
+    const BOOKING_FEES = { uber: 0.75, bolt: 0.49, cabify: 0.00 };
+
+    // Surge multiplier basado en hora del d√≠a (simula demanda real)
+    function getSurgeMultiplier(providerId) {
+      const h = new Date().getHours();
+      let surge;
+      if (h >= 7 && h <= 9) surge = 1.1 + Math.random() * 0.15;        // Punta ma√±ana
+      else if (h >= 12 && h <= 14) surge = 1.05 + Math.random() * 0.1;  // Mediod√≠a
+      else if (h >= 17 && h <= 20) surge = 1.15 + Math.random() * 0.2;  // Punta tarde
+      else if (h >= 22 || h <= 2) surge = 1.2 + Math.random() * 0.3;    // Noche
+      else if (h >= 3 && h <= 6) surge = 1.1 + Math.random() * 0.15;    // Madrugada
+      else surge = 1.0 + Math.random() * 0.05;                           // Normal
+
+      // Bolt tiene menos surge, Uber m√°s
+      if (providerId === "bolt") surge = 1.0 + (surge - 1.0) * 0.7;
+      else if (providerId === "uber") surge = 1.0 + (surge - 1.0) * 1.1;
+      return surge;
+    }
+
+    function estimatePrice(provider, distanceKm, durationMin) {
+      // Precio base por tarifa
+      let raw = provider.baseFare
+        + (provider.perKm * distanceKm)
+        + (provider.perMin * durationMin)
+        + (BOOKING_FEES[provider.id] || 0);
+
+      // Surge pricing din√°mico
+      const surge = getSurgeMultiplier(provider.id);
+      raw *= surge;
+
+      // Variaci√≥n aleatoria (simula pricing din√°mico)
+      const variance = provider.id === "cabify" ? 0.04 : provider.id === "bolt" ? 0.05 : 0.06;
+      raw *= (1.0 + (Math.random() * 2 - 1) * variance);
+
+      // Tarifa m√≠nima
+      const price = Math.max(raw, provider.minFare);
+      return Math.round(price * 100) / 100;
+    }
+
+    // ETA estimado por proveedor
+    function estimateEta(providerId) {
+      if (providerId === "bolt") return Math.floor(2 + Math.random() * 4);    // 2-5 min
+      if (providerId === "cabify") return Math.floor(4 + Math.random() * 6);  // 4-9 min
+      return Math.floor(3 + Math.random() * 5);                               // 3-7 min (Uber)
+    }
+
+    /* ============================================================
+       DEEP LINKS ‚Äî Genera URLs para abrir cada app con destino
+       Usa Universal Links (HTTPS) con fallback a app stores
+    ============================================================ */
+    function buildDeepLink(provider, origin, destination) {
+      const pLat = origin?.lat || "";
+      const pLng = origin?.lng || "";
+      const dLat = destination?.lat || "";
+      const dLng = destination?.lng || "";
+      const dAddr = encodeURIComponent(destination?.address || "");
+      const dName = encodeURIComponent(destination?.name || "");
+
+      switch (provider.id) {
+        case "uber":
+          // Uber Universal Link ‚Äî funciona en iOS, Android y web
+          return `https://m.uber.com/ul/?action=setPickup`
+            + `&pickup[latitude]=${pLat}&pickup[longitude]=${pLng}`
+            + `&dropoff[latitude]=${dLat}&dropoff[longitude]=${dLng}`
+            + `&dropoff[formatted_address]=${dAddr}`
+            + `&dropoff[nickname]=${dName}`;
+        case "bolt":
+          // Bolt Universal Link
+          return `https://bolt.eu/es-es/order/`
+            + `?pickup_lat=${pLat}&pickup_lng=${pLng}`
+            + `&dest_lat=${dLat}&dest_lng=${dLng}`
+            + `&dest_name=${dName}`;
+        case "cabify":
+          // Cabify Universal Link
+          return `https://cabify.com/ride`
+            + `?pickup_lat=${pLat}&pickup_lng=${pLng}`
+            + `&dropoff_lat=${dLat}&dropoff_lng=${dLng}`
+            + `&dropoff_name=${dName}`;
+        default:
+          return "#";
+      }
+    }
+
+    /* ============================================================
+       COMPONENTE: Onboarding
+    ============================================================ */
+    function Onboarding({ onStart }) {
+      return (
+        <div className="flex flex-col h-screen bg-bg-light overflow-hidden">
+          {/* Hero image */}
+          <div className="flex-1 flex items-end justify-center bg-bg-light overflow-hidden">
+            <img
+              src="https://lh3.googleusercontent.com/aida-public/AB6AXuA7T2HLX8nxx8vDsh9WWRZ-cdyK0B1uV47_IpGI2zlATNnegBOOcXaFqIvi8-Q6rUlZg1t4CeTEbxUZc6ojFybACaU8w5Xy2gIo8r87WV2Tg_9Of7cDFCV3aOM5lRK9ro0H9IDZf7X0zplj3txop9WwIW9m5qx74QcXA_qSb7sh1HbyEiO65Mf_HO9KIpp6c2uZZJ9H3eG6x9sNYLaIKBYxjdrnwb4zhxYJzCn0Ho0EJA5AVCkWRQQuKftIwuPkyZBHeQsPKQjM5WI"
+              alt="Coches 3D sobre mapa isom√©trico"
+              className="w-full h-full object-cover"
+            />
+          </div>
+
+          {/* Content card */}
+          <div className="bg-white rounded-t-[32px] flex flex-col justify-between px-6 pt-8 pb-10 shadow-[0_-8px_32px_rgba(28,28,30,0.05)] relative z-10"
+               style={{ minHeight: "320px" }}>
+            <div className="flex flex-col items-center max-w-md mx-auto">
+              <h1 className="text-text-main text-[32px] font-bold leading-tight text-center tracking-tight mb-4">
+                Encuentra tu viaje al mejor precio.
+              </h1>
+              <p className="text-text-muted text-base font-medium leading-relaxed text-center px-2">
+                Comparamos Uber, Cabify, Bolt y m√°s en tiempo real para que no pagues ni un c√©ntimo de m√°s.
+              </p>
+            </div>
+            <div className="w-full max-w-md mx-auto mt-8 pb-safe">
+              <button
+                onClick={onStart}
+                className="w-full h-14 bg-primary text-white text-base font-semibold rounded-2xl shadow-soft flex items-center justify-center transition-transform active:scale-[0.98]"
+              >
+                Empezar a ahorrar
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================================================
+       COMPONENTE: SearchHome
+    ============================================================ */
+    function SearchHome({ onCompare, userLocation, locationError, onRequestLocation, onSetManualOrigin }) {
+      const [query, setQuery] = useState("");
+      const [selectedDestination, setSelectedDestination] = useState(null);
+      const [suggestions, setSuggestions] = useState([]);
+      const [showSuggestions, setShowSuggestions] = useState(false);
+      const [searching, setSearching] = useState(false);
+      const inputRef = useRef(null);
+      const debounceRef = useRef(null);
+
+      // Origen manual (cuando GPS falla)
+      const [originQuery, setOriginQuery] = useState("");
+      const [originSuggestions, setOriginSuggestions] = useState([]);
+      const [showOriginSearch, setShowOriginSearch] = useState(false);
+      const [searchingOrigin, setSearchingOrigin] = useState(false);
+      const originDebounceRef = useRef(null);
+
+      // Pedir ubicaci√≥n al montar el componente
+      useEffect(() => {
+        if (!userLocation) onRequestLocation();
+      }, []);
+
+      // B√∫squeda de origen manual con debounce
+      const handleOriginChange = (val) => {
+        setOriginQuery(val);
+        if (originDebounceRef.current) clearTimeout(originDebounceRef.current);
+        if (val.length < 3) { setOriginSuggestions([]); setSearchingOrigin(false); return; }
+        setSearchingOrigin(true);
+        originDebounceRef.current = setTimeout(async () => {
+          const results = await searchAddresses(val);
+          if (results !== null) { setOriginSuggestions(results); setSearchingOrigin(false); }
+        }, 400);
+      };
+
+      const handleOriginSelect = (addr) => {
+        setOriginQuery(addr.name);
+        onSetManualOrigin(addr);
+        setShowOriginSearch(false);
+        setOriginSuggestions([]);
+      };
+
+      // B√∫squeda en tiempo real con debounce de 400ms
+      const handleQueryChange = (val) => {
+        setQuery(val);
+        setSelectedDestination(null);
+        setShowSuggestions(true);
+
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+
+        if (val.length < 2) {
+          setSuggestions([]);
+          setSearching(false);
+          return;
+        }
+
+        setSearching(true);
+        debounceRef.current = setTimeout(async () => {
+          const results = await searchAddresses(val);
+          if (results !== null) {
+            setSuggestions(results);
+            setSearching(false);
+          }
+        }, 300);
+      };
+
+      const handleSelect = (addr) => {
+        setQuery(addr.name);
+        setSelectedDestination(addr);
+        setShowSuggestions(false);
+        setSuggestions([]);
+      };
+
+      const handleClear = () => {
+        setQuery("");
+        setSelectedDestination(null);
+        setShowSuggestions(false);
+        setSuggestions([]);
+        inputRef.current?.focus();
+      };
+
+      const handleQuickSelect = (addr) => {
+        setQuery(addr.name);
+        setSelectedDestination(addr);
+      };
+
+      // Mapa real con Leaflet
+      const mapContainerRef = useRef(null);
+      const mapRef = useRef(null);
+      const originMarkerRef = useRef(null);
+      const destMarkerRef = useRef(null);
+
+      // Inicializar mapa
+      useEffect(() => {
+        if (!mapContainerRef.current || mapRef.current) return;
+        const defaultCenter = userLocation
+          ? [userLocation.lat, userLocation.lng]
+          : [40.4168, -3.7038]; // Madrid centro
+        const map = L.map(mapContainerRef.current, {
+          zoomControl: false,
+          attributionControl: false,
+          dragging: true,
+          scrollWheelZoom: false,
+          doubleClickZoom: false,
+          touchZoom: true,
+        }).setView(defaultCenter, 14);
+
+        L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+          maxZoom: 19,
+        }).addTo(map);
+
+        // Marcador de origen
+        const originIcon = L.divIcon({ className: "hop-origin-marker", iconSize: [18, 18], iconAnchor: [9, 9] });
+        originMarkerRef.current = L.marker(defaultCenter, { icon: originIcon }).addTo(map);
+
+        mapRef.current = map;
+        // Forzar rec√°lculo de tama√±o tras render
+        setTimeout(() => map.invalidateSize(), 100);
+        return () => { map.remove(); mapRef.current = null; };
+      }, []);
+
+      // Actualizar mapa cuando cambia ubicaci√≥n u origen
+      useEffect(() => {
+        if (!mapRef.current || !userLocation) return;
+        const pos = [userLocation.lat, userLocation.lng];
+        mapRef.current.setView(pos, 14, { animate: true });
+        if (originMarkerRef.current) originMarkerRef.current.setLatLng(pos);
+      }, [userLocation]);
+
+      // Actualizar marcador de destino
+      useEffect(() => {
+        if (!mapRef.current) return;
+        // Limpiar marcador anterior
+        if (destMarkerRef.current) { mapRef.current.removeLayer(destMarkerRef.current); destMarkerRef.current = null; }
+
+        if (selectedDestination) {
+          const destIcon = L.divIcon({
+            className: "hop-dest-marker",
+            html: '<span class="material-symbols-outlined filled" style="font-size:32px;color:#1C1C1E;">location_on</span>',
+            iconSize: [32, 32],
+            iconAnchor: [16, 32],
+          });
+          destMarkerRef.current = L.marker([selectedDestination.lat, selectedDestination.lng], { icon: destIcon }).addTo(mapRef.current);
+
+          // Ajustar vista para mostrar ambos puntos
+          const originPos = userLocation
+            ? [userLocation.lat, userLocation.lng]
+            : [originMarkerRef.current?.getLatLng()?.lat || 40.4168, originMarkerRef.current?.getLatLng()?.lng || -3.7038];
+          const bounds = L.latLngBounds([originPos, [selectedDestination.lat, selectedDestination.lng]]);
+          mapRef.current.fitBounds(bounds, { padding: [80, 80], maxZoom: 15, animate: true });
+        }
+      }, [selectedDestination, userLocation]);
+
+      return (
+        <div className="relative h-screen w-full overflow-hidden flex flex-col bg-bg-light">
+          {/* Mapa real OpenStreetMap */}
+          <div ref={mapContainerRef} className="absolute inset-0 z-0" style={{ width: "100%", height: "100%" }} />
+
+          {/* Search bars: origin + destination */}
+          <div className="relative z-20 w-full px-6 pt-14 pb-4">
+            {/* Combined origin/destination card */}
+            <div className="bg-white shadow-soft rounded-2xl overflow-hidden">
+              {/* Origin row */}
+              {showOriginSearch ? (
+                /* Modo: escribir origen manualmente */
+                <div className="flex items-center px-4 h-14 border-b border-gray-100 gap-3">
+                  <div className="w-3 h-3 rounded-full bg-primary flex-shrink-0" />
+                  <input
+                    autoFocus
+                    type="text"
+                    className="flex-1 bg-transparent border-none outline-none text-sm font-medium text-text-main placeholder:text-text-muted"
+                    placeholder="Escribe tu direcci√≥n de origen..."
+                    value={originQuery}
+                    onChange={(e) => handleOriginChange(e.target.value)}
+                  />
+                  <button onClick={() => { setShowOriginSearch(false); setOriginSuggestions([]); }} className="text-text-muted">
+                    <span className="material-symbols-outlined text-[18px]">close</span>
+                  </button>
+                </div>
+              ) : (
+                /* Modo: bot√≥n con estado GPS o ubicaci√≥n manual */
+                <button
+                  onClick={() => {
+                    if (userLocation) {
+                      // Si ya tiene ubicaci√≥n, permitir cambiar a manual
+                      setShowOriginSearch(true);
+                    } else if (locationError) {
+                      // GPS denegado: abrir input manual
+                      setShowOriginSearch(true);
+                    } else {
+                      // Intentar GPS
+                      onRequestLocation();
+                    }
+                  }}
+                  className="flex w-full items-center px-4 h-14 border-b border-gray-100 gap-3"
+                >
+                  <div className="w-3 h-3 rounded-full bg-primary flex-shrink-0" />
+                  {userLocation ? (
+                    <div className="flex flex-col items-start flex-1 min-w-0">
+                      <span className="text-sm font-semibold text-text-main">
+                        {userLocation.manual ? userLocation.address?.split(",")[0] : "Tu ubicaci√≥n"}
+                      </span>
+                      <span className="text-xs text-text-muted truncate w-full text-left">
+                        {userLocation.address || `${userLocation.lat.toFixed(4)}, ${userLocation.lng.toFixed(4)}`}
+                      </span>
+                    </div>
+                  ) : locationError ? (
+                    <div className="flex flex-col items-start flex-1 min-w-0">
+                      <span className="text-sm font-medium text-primary">Escribe tu origen</span>
+                      <span className="text-[11px] text-text-muted">GPS no disponible ‚Äî toca para escribir</span>
+                    </div>
+                  ) : (
+                    <span className="text-sm font-medium text-primary">Activar ubicaci√≥n</span>
+                  )}
+                  <span className="material-symbols-outlined text-text-muted text-[20px] flex-shrink-0">
+                    {userLocation ? "check_circle" : locationError ? "edit_location_alt" : "my_location"}
+                  </span>
+                </button>
+              )}
+
+              {/* Destination row */}
+              <div className="flex items-center px-4 h-14 gap-3">
+                <span className="material-symbols-outlined text-text-muted text-[20px] flex-shrink-0">search</span>
+                <input
+                  ref={inputRef}
+                  type="text"
+                  className="flex-1 bg-transparent border-none outline-none text-base font-medium text-text-main placeholder:text-text-muted"
+                  placeholder="¬øA d√≥nde quieres ir?"
+                  value={query}
+                  onChange={(e) => handleQueryChange(e.target.value)}
+                  onFocus={() => query.length >= 2 && setShowSuggestions(true)}
+                />
+                {query && (
+                  <button onClick={handleClear} className="text-text-muted ml-2">
+                    <span className="material-symbols-outlined text-[20px]">close</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Autocomplete dropdown ‚Äî ORIGEN manual */}
+            {showOriginSearch && (searchingOrigin || originSuggestions.length > 0) && (
+              <div className="mt-2 bg-white rounded-2xl shadow-float overflow-hidden animate-fadeInUp">
+                {searchingOrigin && originSuggestions.length === 0 && (
+                  <div className="flex items-center gap-3 px-4 py-4 text-text-muted">
+                    <span className="material-symbols-outlined animate-spin text-primary">progress_activity</span>
+                    <span className="text-sm">Buscando...</span>
+                  </div>
+                )}
+                {originSuggestions.map((addr, i) => (
+                  <button
+                    key={`o-${addr.lat}-${addr.lng}-${i}`}
+                    onClick={() => handleOriginSelect(addr)}
+                    className="w-full flex items-center gap-3 px-4 py-3.5 hover:bg-bg-light transition-colors text-left border-b border-gray-50 last:border-b-0"
+                  >
+                    <span className="material-symbols-outlined text-primary text-[20px]">trip_origin</span>
+                    <div className="flex flex-col min-w-0">
+                      <span className="font-semibold text-text-main text-sm truncate">{addr.name}</span>
+                      <span className="text-xs text-text-muted truncate">{addr.address}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Autocomplete dropdown ‚Äî DESTINO, resultados reales de toda Espa√±a */}
+            {showSuggestions && (searching || suggestions.length > 0) && (
+              <div className="mt-2 bg-white rounded-2xl shadow-float overflow-hidden animate-fadeInUp">
+                {searching && suggestions.length === 0 && (
+                  <div className="flex items-center gap-3 px-4 py-4 text-text-muted">
+                    <span className="material-symbols-outlined animate-spin text-primary">progress_activity</span>
+                    <span className="text-sm">Buscando direcciones...</span>
+                  </div>
+                )}
+                {suggestions.map((addr, i) => (
+                  <button
+                    key={`${addr.lat}-${addr.lng}-${i}`}
+                    onClick={() => handleSelect(addr)}
+                    className="w-full flex items-center gap-3 px-4 py-3.5 hover:bg-bg-light transition-colors text-left border-b border-gray-50 last:border-b-0"
+                  >
+                    <span className="material-symbols-outlined text-text-muted">{addr.icon}</span>
+                    <div className="flex flex-col min-w-0">
+                      <span className="font-semibold text-text-main text-sm truncate">{addr.name}</span>
+                      <span className="text-xs text-text-muted truncate">{addr.address}</span>
+                    </div>
+                  </button>
+                ))}
+                {!searching && suggestions.length > 0 && (
+                  <div className="px-4 py-2 text-[10px] text-text-muted text-center border-t border-gray-50">
+                    Datos de OpenStreetMap
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Spacer */}
+          <div className="flex-1" />
+
+          {/* CTA Button */}
+          <div className="relative z-20 w-full px-6 pb-6">
+            <button
+              onClick={() => selectedDestination && onCompare(selectedDestination)}
+              disabled={!selectedDestination}
+              className={`flex w-full cursor-pointer items-center justify-center rounded-2xl h-14 text-white text-lg font-semibold shadow-float transition-all active:scale-95
+                ${selectedDestination ? "bg-primary" : "bg-gray-300 cursor-not-allowed"}`}
+            >
+              Comparar precios
+            </button>
+          </div>
+
+          {/* Bottom sheet ‚Äî frequent destinations */}
+          <div className="relative z-20 w-full bg-white rounded-t-[32px] shadow-[0_-8px_32px_rgba(28,28,30,0.08)] pb-10 pt-6 px-6">
+            <div className="w-12 h-1.5 bg-gray-200 rounded-full mx-auto mb-6" />
+            <h2 className="text-xl font-bold mb-5 text-text-main">Destinos frecuentes</h2>
+            <div className="flex gap-4">
+              {FREQUENT_DESTINATIONS.map((addr, i) => (
+                <button
+                  key={i}
+                  onClick={() => handleQuickSelect(addr)}
+                  className="flex-1 bg-bg-light rounded-xl p-4 flex items-center gap-3 active:bg-gray-200 transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center shadow-sm text-text-muted">
+                    <span className="material-symbols-outlined">{addr.icon}</span>
+                  </div>
+                  <div className="flex flex-col items-start">
+                    <span className="font-semibold text-text-main text-sm">{addr.name}</span>
+                    <span className="text-xs text-text-muted">{addr.address}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================================================
+       COMPONENTE: ProviderCard (tarjeta individual de resultado)
+    ============================================================ */
+    function ProviderCard({ provider, isCheapest, isFastest, onBook }) {
+      return (
+        <div
+          className="bg-white rounded-2xl shadow-soft p-5 flex flex-col gap-4 animate-fadeInUp"
+          style={{ animationDelay: `${provider.eta * 60}ms` }}
+        >
+          <div className="flex justify-between items-center">
+            {/* Logo + ETA */}
+            <div className="flex items-center gap-3">
+              <div className={`w-12 h-12 rounded-full ${provider.bgColor} flex items-center justify-center overflow-hidden border ${provider.borderColor}`}>
+                <img
+                  src={provider.logo}
+                  alt={`${provider.name} logo`}
+                  className="w-8 h-8 object-contain"
+                />
+              </div>
+              <div className="flex flex-col">
+                <span className="text-xs font-semibold text-text-muted uppercase tracking-wider">Llega en</span>
+                <span className={`text-base font-bold ${isFastest ? "text-green-600" : "text-text-main"}`}>
+                  {provider.eta} min
+                </span>
+              </div>
+            </div>
+
+            {/* Service name */}
+            <div className="flex flex-col items-center justify-center">
+              <span className="text-base font-bold text-text-main">{provider.service}</span>
+              <div className="flex items-center text-text-muted text-sm gap-1">
+                <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>person</span>
+                <span>{provider.pax} pax</span>
+              </div>
+            </div>
+
+            {/* Price */}
+            <div className="text-right">
+              <span className="text-2xl font-bold text-text-main">{provider.price.toFixed(2)}‚Ç¨</span>
+            </div>
+          </div>
+
+          <button
+            onClick={() => onBook(provider)}
+            className="w-full h-12 bg-primary text-white rounded-xl font-semibold text-base shadow-sm hover:bg-opacity-90 transition-all active:scale-[0.98]"
+          >
+            Reservar en {provider.name}
+          </button>
+        </div>
+      );
+    }
+
+    /* ============================================================
+       COMPONENTE: ComparisonResults
+    ============================================================ */
+    /* ============================================================
+       COMPONENTE: ResultsMap (mapa con ruta en pantalla de resultados)
+    ============================================================ */
+    function ResultsMap({ origin, destination, routeGeometry }) {
+      const mapEl = useRef(null);
+      const mapInstance = useRef(null);
+
+      useEffect(() => {
+        if (!mapEl.current || !destination) return;
+
+        // Limpiar mapa anterior
+        if (mapInstance.current) { mapInstance.current.remove(); mapInstance.current = null; }
+
+        const effectiveOrigin = origin || { lat: 40.4168, lng: -3.7038 };
+
+        const map = L.map(mapEl.current, {
+          zoomControl: false,
+          attributionControl: false,
+          dragging: false,
+          scrollWheelZoom: false,
+          doubleClickZoom: false,
+          touchZoom: false,
+          keyboard: false,
+        });
+
+        L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+          maxZoom: 19,
+        }).addTo(map);
+
+        // Marcador de origen
+        const originIcon = L.divIcon({ className: "hop-origin-marker", iconSize: [16, 16], iconAnchor: [8, 8] });
+        L.marker([effectiveOrigin.lat, effectiveOrigin.lng], { icon: originIcon }).addTo(map);
+
+        // Marcador de destino
+        const destIcon = L.divIcon({
+          className: "hop-dest-marker",
+          html: '<span class="material-symbols-outlined filled" style="font-size:28px;color:#1C1C1E;">location_on</span>',
+          iconSize: [28, 28],
+          iconAnchor: [14, 28],
+        });
+        L.marker([destination.lat, destination.lng], { icon: destIcon }).addTo(map);
+
+        // Dibujar ruta real
+        if (routeGeometry && routeGeometry.coordinates) {
+          const routeCoords = routeGeometry.coordinates.map(c => [c[1], c[0]]); // GeoJSON es [lng, lat]
+          L.polyline(routeCoords, {
+            color: "#FF2D55",
+            weight: 4,
+            opacity: 0.8,
+            smoothFactor: 1,
+            lineCap: "round",
+          }).addTo(map);
+          // Ajustar vista a la ruta
+          map.fitBounds(L.latLngBounds(routeCoords), { padding: [30, 30] });
+        } else {
+          // Sin ruta: ajustar a los dos puntos
+          map.fitBounds(L.latLngBounds(
+            [effectiveOrigin.lat, effectiveOrigin.lng],
+            [destination.lat, destination.lng]
+          ), { padding: [30, 30] });
+        }
+
+        mapInstance.current = map;
+        setTimeout(() => map.invalidateSize(), 50);
+
+        return () => { map.remove(); mapInstance.current = null; };
+      }, [origin, destination, routeGeometry]);
+
+      return (
+        <div className="flex px-4 py-3 bg-white">
+          <div
+            ref={mapEl}
+            className="w-full rounded-xl shadow-sm overflow-hidden"
+            style={{ height: "160px" }}
+          />
+        </div>
+      );
+    }
+
+    function ComparisonResults({ destination, origin, onBack, onBook }) {
+      const [sortBy, setSortBy] = useState("price"); // "price" | "eta"
+      const [providers, setProviders] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [routeInfo, setRouteInfo] = useState(null);
+
+      // Calcular ruta real y precios al montar
+      useEffect(() => {
+        async function calculate() {
+          setLoading(true);
+          const effectiveOrigin = origin || { lat: 40.4168, lng: -3.7038 };
+
+          // 1. Obtener ruta real de conducci√≥n via OSRM
+          const route = await getRouteInfo(effectiveOrigin, destination);
+          setRouteInfo(route);
+
+          // 2. Intentar scraper remoto (Render) si est√° configurado
+          let scraperResults = null;
+          if (CONFIG.SCRAPER_URL) {
+            try {
+              const url = `${CONFIG.SCRAPER_URL}/api/prices`
+                + `?olat=${effectiveOrigin.lat}&olng=${effectiveOrigin.lng}`
+                + `&dlat=${destination.lat}&dlng=${destination.lng}`;
+              const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.providers?.length > 0) scraperResults = data.providers;
+              }
+            } catch (e) {
+              console.log("Scraper no disponible, usando estimaci√≥n local:", e.message);
+            }
+          }
+
+          // 3. Construir resultados (scraper real o estimaci√≥n local)
+          const results = PROVIDERS_BASE.map((p) => {
+            const scraped = scraperResults?.find(s => s.id === p.id);
+            return {
+              ...p,
+              price: scraped ? scraped.price : estimatePrice(p, route.distanceKm, route.durationMin),
+              eta: scraped ? scraped.eta : estimateEta(p.id),
+              source: scraped ? scraped.source : "estimate",
+            };
+          });
+          setProviders(results);
+
+          setLoading(false);
+        }
+        calculate();
+      }, [destination, origin]);
+
+      const sorted = [...providers].sort((a, b) =>
+        sortBy === "price" ? a.price - b.price : a.eta - b.eta
+      );
+
+      const cheapestId = providers.length > 0
+        ? [...providers].sort((a, b) => a.price - b.price)[0].id : null;
+      const fastestId = providers.length > 0
+        ? [...providers].sort((a, b) => a.eta - b.eta)[0].id : null;
+
+      return (
+        <div className="flex flex-col min-h-screen max-w-md mx-auto bg-bg-light">
+          {/* Header */}
+          <div className="flex items-center bg-white p-4 pb-2 sticky top-0 z-10">
+            <button
+              onClick={onBack}
+              className="w-12 h-12 flex items-center justify-center text-text-main"
+            >
+              <svg width="24" height="24" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z" />
+              </svg>
+            </button>
+            <h2 className="text-text-main text-lg font-bold leading-tight tracking-tight flex-1 text-center pr-12">
+              Resultados para tu viaje
+            </h2>
+          </div>
+
+          {/* Mini map con ruta real */}
+          <ResultsMap origin={origin} destination={destination} routeGeometry={routeInfo?.geometry} />
+
+          {/* Filter chips */}
+          <div className="flex gap-3 p-4 bg-white border-b border-gray-100 sticky top-[72px] z-10">
+            <button
+              onClick={() => setSortBy("price")}
+              className={`flex h-10 items-center justify-center rounded-full px-5 transition-all
+                ${sortBy === "price"
+                  ? "bg-primary text-white shadow-sm"
+                  : "border border-gray-300 bg-white text-text-main hover:bg-gray-50"}`}
+            >
+              <span className="text-sm font-semibold">El m√°s barato</span>
+            </button>
+            <button
+              onClick={() => setSortBy("eta")}
+              className={`flex h-10 items-center justify-center rounded-full px-5 transition-all
+                ${sortBy === "eta"
+                  ? "bg-primary text-white shadow-sm"
+                  : "border border-gray-300 bg-white text-text-main hover:bg-gray-50"}`}
+            >
+              <span className="text-sm font-semibold">El m√°s r√°pido</span>
+            </button>
+          </div>
+
+          {/* Route info badge */}
+          {routeInfo && (
+            <div className="flex gap-3 px-4 pb-2 pt-1">
+              <div className="flex items-center gap-1.5 bg-white rounded-full px-3 py-1.5 shadow-sm text-xs font-medium text-text-muted">
+                <span className="material-symbols-outlined text-[14px]">route</span>
+                {routeInfo.distanceKm.toFixed(1)} km
+              </div>
+              <div className="flex items-center gap-1.5 bg-white rounded-full px-3 py-1.5 shadow-sm text-xs font-medium text-text-muted">
+                <span className="material-symbols-outlined text-[14px]">schedule</span>
+                ~{routeInfo.durationMin} min en coche
+              </div>
+            </div>
+          )}
+
+          {/* Provider cards */}
+          <div className="flex flex-col gap-4 p-4 pb-8">
+            {loading ? (
+              <div className="flex flex-col items-center justify-center py-12 gap-4">
+                <span className="material-symbols-outlined text-primary text-4xl animate-spin">progress_activity</span>
+                <p className="text-text-muted text-sm font-medium">Comparando precios en tiempo real...</p>
+              </div>
+            ) : (
+              sorted.map((provider) => (
+                <ProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  isCheapest={provider.id === cheapestId}
+                  isFastest={provider.id === fastestId}
+                  onBook={onBook}
+                />
+              ))
+            )}
+            {!loading && (
+              <p className="text-center text-[11px] text-text-muted px-4">
+                Precios estimados seg√∫n distancia real y tarifas medias. Precio final en la app del proveedor.
+              </p>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================================================
+       COMPONENTE: Handoff (pantalla de transici√≥n deep link)
+    ============================================================ */
+    function Handoff({ provider, origin, destination, onDone }) {
+      useEffect(() => {
+        const deepLink = buildDeepLink(provider, origin, destination);
+        const timer = setTimeout(() => {
+          // Abre la app en una nueva pesta√±a (en m√≥vil abrir√° la app nativa)
+          window.open(deepLink, "_blank");
+          // Vuelve a resultados tras un breve delay
+          setTimeout(onDone, 500);
+        }, 2000);
+        return () => clearTimeout(timer);
+      }, [provider, origin, destination, onDone]);
+
+      return (
+        <div className="relative h-screen w-full overflow-hidden">
+          {/* Blurred map background */}
+          <div className="absolute inset-0 bg-bg-light">
+            <div className="absolute inset-0 opacity-[0.08]"
+                 style={{
+                   backgroundImage: "linear-gradient(#999 1px, transparent 1px), linear-gradient(90deg, #999 1px, transparent 1px)",
+                   backgroundSize: "40px 40px"
+                 }} />
+          </div>
+          <div className="absolute inset-0 bg-bg-light/40 backdrop-blur-[8px] z-10 flex items-center justify-center p-6">
+            {/* Modal card */}
+            <div className="bg-white rounded-[32px] shadow-float w-full max-w-[360px] p-8 flex flex-col items-center text-center animate-fadeInUp">
+              {/* Animated icon */}
+              <div className="relative w-24 h-24 mb-8 flex items-center justify-center">
+                <div className="absolute inset-0 rounded-full border-4 border-primary/20 animate-pulseRing" />
+                <div className="absolute inset-2 rounded-full border-4 border-primary/30 animate-spin" style={{ animationDuration: "3s" }} />
+                <div className="absolute inset-0 flex items-center justify-center bg-white rounded-full shadow-soft z-20">
+                  <span className="material-symbols-outlined text-4xl text-text-main">directions_car</span>
+                </div>
+              </div>
+
+              <h2 className="text-text-main text-2xl font-bold tracking-tight mb-2">
+                Abriendo {provider.name}...
+              </h2>
+              <p className="text-text-muted text-base font-medium">
+                Tu destino ya est√° configurado.
+              </p>
+
+              {/* Progress bar */}
+              <div className="w-full h-1.5 bg-bg-light rounded-full mt-8 overflow-hidden">
+                <div className="h-full bg-primary rounded-full animate-progress" />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================================================
+       COMPONENTE: App (gesti√≥n de navegaci√≥n)
+    ============================================================ */
+    function App() {
+      const [screen, setScreen] = useState("onboarding"); // onboarding | search | results | handoff
+      const [destination, setDestination] = useState(null);
+      const [selectedProvider, setSelectedProvider] = useState(null);
+      const [userLocation, setUserLocation] = useState(null);
+      const [locationError, setLocationError] = useState(null);
+
+      const requestLocation = useCallback(() => {
+        if (!navigator.geolocation) {
+          setLocationError("Tu navegador no soporta geolocalizaci√≥n");
+          return;
+        }
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, address: null };
+            // Reverse geocoding con API gratuita de OpenStreetMap
+            try {
+              const res = await fetch(
+                `https://nominatim.openstreetmap.org/reverse?lat=${loc.lat}&lon=${loc.lng}&format=json&addressdetails=1`,
+                { headers: { "Accept-Language": "es" } }
+              );
+              const data = await res.json();
+              if (data.address) {
+                const a = data.address;
+                loc.address = [a.road, a.house_number].filter(Boolean).join(" ")
+                  || a.pedestrian || a.suburb || data.display_name?.split(",").slice(0, 2).join(",");
+              }
+            } catch (e) { /* silencioso: mostramos coords */ }
+            setUserLocation(loc);
+            setLocationError(null);
+          },
+          (err) => {
+            setLocationError(
+              err.code === 1 ? "Permiso de ubicaci√≥n denegado" : "No se pudo obtener tu ubicaci√≥n"
+            );
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+        );
+      }, []);
+
+      const handleStart = () => setScreen("search");
+
+      const handleCompare = (dest) => {
+        setDestination(dest);
+        setScreen("results");
+      };
+
+      const handleBook = useCallback((provider) => {
+        setSelectedProvider(provider);
+        setScreen("handoff");
+      }, []);
+
+      const handleHandoffDone = useCallback(() => {
+        setScreen("results");
+      }, []);
+
+      const handleBackToSearch = () => setScreen("search");
+
+      return (
+        <div className="max-w-md mx-auto relative overflow-hidden shadow-2xl" style={{ minHeight: "100vh" }}>
+          {screen === "onboarding" && <Onboarding onStart={handleStart} />}
+          {screen === "search" && (
+            <SearchHome
+              onCompare={handleCompare}
+              userLocation={userLocation}
+              locationError={locationError}
+              onRequestLocation={requestLocation}
+              onSetManualOrigin={(addr) => setUserLocation({ ...addr, manual: true, address: addr.address })}
+            />
+          )}
+          {screen === "results" && (
+            <ComparisonResults
+              destination={destination}
+              origin={userLocation}
+              onBack={handleBackToSearch}
+              onBook={handleBook}
+            />
+          )}
+          {screen === "handoff" && selectedProvider && (
+            <Handoff
+              provider={selectedProvider}
+              origin={userLocation}
+              destination={destination}
+              onDone={handleHandoffDone}
+            />
+          )}
+        </div>
+      );
+    }
+
+    /* ============================================================
+       RENDER
+    ============================================================ */
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
